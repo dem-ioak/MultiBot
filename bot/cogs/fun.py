@@ -43,7 +43,28 @@ BOARD_EMPTY = (49, 51, 56)
 # Rolled once, twice, three or more times
 BOARD_HEAT = [(35, 134, 54), (87, 242, 135), (254, 231, 92)]
 BOARD_YOURS = (255, 255, 255)
-SOURCE_NAMES = {"rng": "Yeat Bot", "beast": "Beast Bot"}
+
+
+# Mog of the Day goes to whoever rolled closest to this, ties all win
+MOG_TARGET = 67
+MOG_SHOWN = 10
+
+
+def mog_of_the_day(spins, today):
+    """Days won by each user over finished days, and the closest rolls of today so far"""
+    days = {}
+    for spin in spins:
+        days.setdefault(spin["_id"]["day"], []).append(spin)
+    wins, leaders = {}, []
+    for day, rolls in days.items():
+        best = min(abs(spin["number"] - MOG_TARGET) for spin in rolls)
+        closest = [spin for spin in rolls if abs(spin["number"] - MOG_TARGET) == best]
+        if day == today:
+            leaders = closest
+            continue
+        for spin in closest:
+            wins[spin["_id"]["user_id"]] = wins.get(spin["_id"]["user_id"], 0) + 1
+    return wins, leaders
 
 
 def pretty_day(day):
@@ -239,10 +260,6 @@ class Fun(commands.Cog):
         counts = {}
         for spin in spins:
             counts[spin["number"]] = counts.get(spin["number"], 0) + 1
-        by_source = {}
-        for spin in spins:
-            source = SOURCE_NAMES.get(spin.get("source", "rng"), "Yeat Bot")
-            by_source[source] = by_source.get(source, 0) + 1
         yours = {spin["number"] for spin in spins if spin["_id"]["user_id"] == interaction.user.id}
 
         embed = Embed(title=f"Daily rolls ({low}-{high})", color=Color.green())
@@ -253,7 +270,6 @@ class Fun(commands.Cog):
             if hits:
                 lines = [
                     f"<@{spin['_id']['user_id']}> on {pretty_day(spin['_id']['day'])}"
-                    f" ({SOURCE_NAMES.get(spin.get('source', 'rng'), 'Yeat Bot')})"
                     for spin in hits
                 ]
                 embed.add_field(name=f"{number} has been rolled {len(hits)} time{'s' if len(hits) != 1 else ''}",
@@ -273,12 +289,19 @@ class Fun(commands.Cog):
         sixty_seven = counts.get(67, 0)
         embed.description = (
             f"**{reached}** of {high - low + 1} numbers reached ({reached / (high - low + 1):.1%})\n"
-            f"**{len(spins)}** rolls since {pretty_day(first_day)}: "
-            + " · ".join(f"{name} {count}" for name, count in sorted(by_source.items()))
+            f"**{len(spins)}** rolls since {pretty_day(first_day)}"
         )
         embed.add_field(name=f"Most rolled ({top}x)", value=", ".join(map(str, most[:15])) + (" ..." if len(most) > 15 else ""))
         embed.add_field(name="67", value=f"Hit {sixty_seven} time{'s' if sixty_seven != 1 else ''}" if sixty_seven else "Never hit")
         embed.add_field(name="Your rolls", value=f"{sum(1 for s in spins if s['_id']['user_id'] == interaction.user.id)} rolls, {len(yours)} numbers")
+
+        wins, leaders = mog_of_the_day(spins, datetime.now(EST_TIME).strftime("%Y-%m-%d"))
+        ranking = sorted(wins.items(), key=lambda entry: -entry[1])[:MOG_SHOWN]
+        lines = [f"**{place}.** <@{user_id}> — {count} day{'s' if count != 1 else ''}"
+                 for place, (user_id, count) in enumerate(ranking, 1)]
+        if leaders:
+            lines.append("Today so far: " + ", ".join(f"<@{spin['_id']['user_id']}> ({spin['number']})" for spin in leaders))
+        embed.add_field(name="👑 Mog of the Day", value="\n".join(lines) or "No days finished yet.", inline=False)
         embed.set_image(url="attachment://rolls.png")
         board = await run_db(draw_board, counts, yours)
         await interaction.followup.send(embed=embed, file=discord.File(board, filename="rolls.png"), ephemeral=True)
