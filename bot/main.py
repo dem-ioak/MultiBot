@@ -63,6 +63,11 @@ async def on_app_command_error(
             ),
             ephemeral=True,
         )
+    elif isinstance(error, app_commands.errors.MissingPermissions):
+        await interaction.response.send_message(
+            embed=Embed(description="Only admins can use this command.", color=Color.red()),
+            ephemeral=True,
+        )
     else:
         error = getattr(error, "original", error)
         name = interaction.command.qualified_name if interaction.command else "unknown"

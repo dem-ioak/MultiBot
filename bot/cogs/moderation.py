@@ -129,11 +129,18 @@ async def apply_banishment(member, role, channel_id=-1, own_corner=False):
     return channel
 
 
+def admin_only(func):
+    """Hide a command from everyone without Administrator, and refuse it if they run it anyway"""
+    func = app_commands.checks.has_permissions(administrator=True)(func)
+    return app_commands.default_permissions(administrator=True)(func)
+
+
 class Moderation(commands.Cog):
     def __init__(self, client):
         self.client = client
 
     @app_commands.command(description="Add to this servers auto roles")
+    @admin_only
     async def autor(self, interaction: discord.Interaction, role: discord.Role):
         log = get_logger(__name__, server=interaction.guild.name, user=interaction.user.name)
         log.info(f"COMMAND_INVOKED: /autor [role={role}]")
@@ -147,6 +154,7 @@ class Moderation(commands.Cog):
         await interaction.response.send_message(embed=embed)
 
     @app_commands.command(description="Set a channel to a specific bot feature")
+    @admin_only
     @app_commands.choices(
         channel_type=[
             Choice(name="Good Vibes / Birthday", value="vibe_id"),
@@ -193,6 +201,7 @@ class Moderation(commands.Cog):
             await interaction.response.send_message(ephemeral=True, content="✅")
 
     @app_commands.command(description="Banish a user.")
+    @admin_only
     @app_commands.describe(own_corner="Send them to their own private channel instead of the shared banished chat")
     @app_commands.guild_only()
     async def banish(
@@ -232,6 +241,7 @@ class Moderation(commands.Cog):
         await interaction.followup.send(embed=embed)
 
     @app_commands.command(description="Unbanish a currently banished user.")
+    @admin_only
     @app_commands.guild_only()
     async def unbanish(self, interaction: discord.Interaction, user: discord.User):
         log = get_logger(__name__, server=interaction.guild.name, user=interaction.user.name)
@@ -288,7 +298,7 @@ class Moderation(commands.Cog):
 
     @app_commands.command(description="Create (or choose) the role given to banished users")
     @app_commands.describe(role="Use this existing role instead of creating one")
-    @app_commands.default_permissions(administrator=True)
+    @admin_only
     @app_commands.guild_only()
     async def banish_setup(self, interaction: discord.Interaction, role: discord.Role = None):
         log = get_logger(__name__, server=interaction.guild.name, user=interaction.user.name)
