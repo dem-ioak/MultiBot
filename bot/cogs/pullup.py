@@ -169,15 +169,11 @@ class Pullup(commands.Cog):
         self.new_day.cancel()
 
     @app_commands.command(description="Post a pull-up advent calendar you can check off each day")
-    @app_commands.describe(user="Whose calendar to post (yours by default)")
     @app_commands.guild_only()
-    async def pullup(self, interaction: discord.Interaction, user: discord.Member = None):
-        user = user or interaction.user
-        log = get_logger(__name__, server=interaction.guild.name, user=interaction.user.name)
-        log.info(f"COMMAND_INVOKED: /pullup [user={user}]")
-        if user.bot:
-            await interaction.response.send_message("Bots don't do pull-ups.", ephemeral=True)
-            return
+    async def pullup(self, interaction: discord.Interaction):
+        user = interaction.user
+        log = get_logger(__name__, server=interaction.guild.name, user=user.name)
+        log.info("COMMAND_INVOKED: /pullup")
         record_id = {"guild_id": interaction.guild.id, "user_id": user.id, "year": datetime.now(EST_TIME).year}
         record = await run_db(PULLUPS.find_one, {"_id": record_id}) or {"_id": record_id, "done": []}
 
