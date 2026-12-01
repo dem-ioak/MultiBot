@@ -22,6 +22,7 @@ POLL_REQUESTS = cluster["pollrequests"]
 REMINDERS = cluster["reminders"]
 RNG_SPINS = cluster["rngspins"]
 RATINGS_67 = cluster["ratings67"]
+PULLUPS = cluster["pullups"]
 EVENT_ARCHIVE_DIR = "bot/archive/"
 
 # Set WRAPPED_TRACKING=0 when running a second (dev) instance against the same database,
