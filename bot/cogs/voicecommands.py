@@ -6,7 +6,7 @@ from discord.ext import commands
 from util.buttons.voicecommands_buttons import (
     VoicePanel, VoiceError, error_embed, done_embed, owned_channel, target_channel, get_record, claim,
     toggle_lock, toggle_hide, let_in, block, kick, transfer, rename, set_limit, is_locked, is_hidden,
-    post_panel, refresh_panel,
+    post_panel, refresh_panel, ask_to_show,
 )
 from util.log_manager import get_logger
 
@@ -48,7 +48,15 @@ class VoiceCommands(commands.Cog):
 
     @vc.command(description="Make your channel visible again")
     async def show(self, interaction: discord.Interaction):
-        await self.respond(interaction, toggle_hide, needs=lambda c: "It isn't hidden." if not is_hidden(c) else None)
+        get_logger(__name__, server=interaction.guild.name, user=interaction.user.name).info("COMMAND_INVOKED: /vc show")
+        try:
+            channel, _ = await owned_channel(interaction)
+            if not is_hidden(channel):
+                raise VoiceError("It isn't hidden.")
+        except VoiceError as error:
+            await interaction.response.send_message(embed=error_embed(str(error)), ephemeral=True)
+            return
+        await ask_to_show(interaction)
 
     @vc.command(description="Let someone in, even when the channel is locked or hidden")
     async def allow(self, interaction: discord.Interaction, user: discord.Member):

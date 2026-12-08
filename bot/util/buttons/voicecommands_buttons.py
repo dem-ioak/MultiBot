@@ -270,6 +270,49 @@ async def show_result(interaction, channel, record, note):
     await refresh_panel(channel, record)
 
 
+SHOW_WARNING = "Once you confirm this, everyone in this server will be able to see this VC. Are you sure?"
+
+
+async def ask_to_show(interaction):
+    """Ask before un-hiding a channel. Only the person who asked sees the question"""
+    view = ConfirmShow(interaction)
+    await interaction.response.send_message(
+        embed=Embed(description=SHOW_WARNING, color=Color.orange()), view=view, ephemeral=True
+    )
+
+
+class ConfirmShow(View):
+    def __init__(self, asked):
+        super().__init__(timeout=60)
+        self.asked = asked
+
+    @discord.ui.button(label="Yes, show it", emoji="👀", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        self.stop()
+        try:
+            # Checked again, as the channel may have changed hands or been shown since the question was asked
+            channel, record = await owned_channel(interaction)
+            if not is_hidden(channel):
+                raise VoiceError("It isn't hidden anymore.")
+            channel, note = await toggle_hide(channel, record)
+        except VoiceError as error:
+            await interaction.response.edit_message(embed=error_embed(str(error)), view=None)
+            return
+        await interaction.response.edit_message(embed=done_embed(note), view=None)
+        await refresh_panel(channel, record)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction, button):
+        self.stop()
+        await interaction.response.edit_message(embed=done_embed("Okay, it stays hidden."), view=None)
+
+    async def on_timeout(self):
+        try:
+            await self.asked.edit_original_response(embed=error_embed("No answer, so it stays hidden."), view=None)
+        except discord.HTTPException:
+            pass
+
+
 class VoicePanel(View):
     """Persistent: the custom ids stay the same, so panels keep working after the bot restarts"""
 
@@ -284,7 +327,16 @@ class VoicePanel(View):
 
     @discord.ui.button(label="Hide", emoji="👻", style=discord.ButtonStyle.secondary, custom_id="vc:hide", row=0)
     async def hide(self, interaction, button):
-        await run(interaction, toggle_hide)
+        try:
+            channel, _ = await owned_channel(interaction)
+        except VoiceError as error:
+            await interaction.response.send_message(embed=error_embed(str(error)), ephemeral=True)
+            return
+        if is_hidden(channel):
+            # Showing it is asked about first, since the whole server can see it straight away
+            await ask_to_show(interaction)
+        else:
+            await run(interaction, toggle_hide)
 
     @discord.ui.button(label="Rename", emoji="✏️", style=discord.ButtonStyle.secondary, custom_id="vc:rename", row=0)
     async def rename_button(self, interaction, button):
