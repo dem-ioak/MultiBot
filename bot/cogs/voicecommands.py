@@ -8,6 +8,8 @@ from util.buttons.voicecommands_buttons import (
     toggle_lock, toggle_hide, let_in, block, kick, transfer, rename, set_limit, is_locked, is_hidden,
     post_panel, refresh_panel, ask_to_show,
 )
+from util.constants import VCS
+from util.helper_functions import run_db
 from util.log_manager import get_logger
 
 
@@ -18,6 +20,19 @@ class VoiceCommands(commands.Cog):
         self.client = client
         # Panels posted before a restart keep working
         client.add_view(VoicePanel())
+        self.panels_redrawn = False
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        """Redraw every open panel once, so panels from an older version pick up the current buttons"""
+        if self.panels_redrawn:
+            return
+        self.panels_redrawn = True
+        records = await run_db(lambda: list(VCS.find({"panel_message": {"$exists": True}})))
+        for record in records:
+            channel = self.client.get_channel(record["_id"])
+            if isinstance(channel, discord.VoiceChannel) and record.get("owner"):
+                await refresh_panel(channel, record)
 
     async def respond(self, interaction, action, *args, needs=None):
         """Run an owner-only action from a slash command"""

@@ -366,21 +366,124 @@ class VoicePanel(View):
             return
         await show_result(interaction, channel, record, note)
 
-    @discord.ui.select(cls=UserSelect, placeholder="✅ Let people in", min_values=1, max_values=10, custom_id="vc:allow", row=1)
-    async def allow(self, interaction, select):
-        await run(interaction, let_in, select.values)
+    # Each of these opens a private menu listing the people it makes sense for, worked out at the moment of the click
+    @discord.ui.button(label="Let in", emoji="✅", style=discord.ButtonStyle.secondary, custom_id="vc:pick:allow", row=1)
+    async def allow_button(self, interaction, button):
+        await open_picker(interaction, "allow")
 
-    @discord.ui.select(cls=UserSelect, placeholder="⛔ Block people (kicks them too)", min_values=1, max_values=10, custom_id="vc:block", row=2)
-    async def block_select(self, interaction, select):
-        await run(interaction, block, select.values)
+    @discord.ui.button(label="Block", emoji="⛔", style=discord.ButtonStyle.secondary, custom_id="vc:pick:block", row=1)
+    async def block_button(self, interaction, button):
+        await open_picker(interaction, "block")
 
-    @discord.ui.select(cls=UserSelect, placeholder="👢 Kick from the call", min_values=1, max_values=10, custom_id="vc:kick", row=3)
-    async def kick_select(self, interaction, select):
-        await run(interaction, kick, select.values)
+    @discord.ui.button(label="Kick", emoji="👢", style=discord.ButtonStyle.secondary, custom_id="vc:pick:kick", row=1)
+    async def kick_button(self, interaction, button):
+        await open_picker(interaction, "kick")
 
-    @discord.ui.select(cls=UserSelect, placeholder="👑 Give the channel to someone", min_values=1, max_values=1, custom_id="vc:transfer", row=4)
-    async def transfer_select(self, interaction, select):
-        await run(interaction, transfer, select.values[0])
+    @discord.ui.button(label="Give away", emoji="👑", style=discord.ButtonStyle.secondary, custom_id="vc:pick:transfer", row=1)
+    async def transfer_button(self, interaction, button):
+        await open_picker(interaction, "transfer")
+
+
+# Picking people. Discord's own user picker makes you type a name in a big server, so the likely people
+# are listed in a normal dropdown instead, with the search box kept underneath for anyone else
+MENU_LIMIT = 25  # most options a dropdown can hold
+
+
+def in_call(channel, record):
+    return [m for m in channel.members if not m.bot and m.id != record["owner"]]
+
+
+def in_other_calls(channel, record):
+    """People sitting in the server's other voice channels, the likeliest ones to let in"""
+    already = {t.id for t, o in channel.overwrites.items() if isinstance(t, discord.Member) and o.connect is True}
+    return [
+        m for other in channel.guild.voice_channels if other != channel
+        for m in other.members if not m.bot and m.id not in already and m.id != record["owner"]
+    ]
+
+
+PICKERS = {
+    "allow": {"action": let_in, "people": in_other_calls, "search": True, "many": True,
+              "question": "✅ Who do you want to let in? They can join even when it's locked or hidden.",
+              "menu": "People in other calls"},
+    "block": {"action": block, "people": in_call, "search": True, "many": True,
+              "question": "⛔ Who do you want to block? Anyone in the call gets kicked too.",
+              "menu": "People in your call"},
+    "kick": {"action": kick, "people": in_call, "search": False, "many": True,
+             "question": "👢 Who do you want to kick? They can rejoin unless you block them.",
+             "menu": "People in your call", "nobody": "Nobody else is in the call."},
+    "transfer": {"action": transfer, "people": in_call, "search": True, "many": False,
+                 "question": "👑 Who should own the channel?",
+                 "menu": "People in your call"},
+}
+
+
+async def open_picker(interaction, kind):
+    try:
+        channel, record = await owned_channel(interaction)
+    except VoiceError as error:
+        await interaction.response.send_message(embed=error_embed(str(error)), ephemeral=True)
+        return
+    spec = PICKERS[kind]
+    people = spec["people"](channel, record)[:MENU_LIMIT]
+    if not people and not spec["search"]:
+        await interaction.response.send_message(embed=error_embed(spec["nobody"]), ephemeral=True)
+        return
+    await interaction.response.send_message(
+        embed=Embed(description=spec["question"], color=Color.blurple()),
+        view=PeoplePicker(spec, people), ephemeral=True,
+    )
+
+
+class PeoplePicker(View):
+    def __init__(self, spec, people):
+        super().__init__(timeout=180)
+        self.spec = spec
+        if people:
+            menu = discord.ui.Select(
+                placeholder=f"{spec['menu']} ({len(people)})",
+                options=[
+                    discord.SelectOption(
+                        label=m.display_name[:100], value=str(m.id),
+                        description=(f"@{m.name}" + (f" · in {m.voice.channel.name}" if m.voice and m.voice.channel else ""))[:100],
+                    )
+                    for m in people
+                ],
+                min_values=1, max_values=len(people) if spec["many"] else 1, row=0,
+            )
+            menu.callback = self.picked_from_menu
+            self.add_item(menu)
+        if spec["search"]:
+            search = UserSelect(
+                placeholder="🔍 Someone else? Type their name" if people else "🔍 Type their name to find them",
+                min_values=1, max_values=10 if spec["many"] else 1, row=1,
+            )
+            search.callback = self.picked_from_search
+            self.add_item(search)
+
+    async def picked_from_menu(self, interaction):
+        menu = next(item for item in self.children if isinstance(item, discord.ui.Select) and not isinstance(item, UserSelect))
+        people = [interaction.guild.get_member(int(value)) for value in menu.values]
+        await self.finish(interaction, [m for m in people if m is not None])
+
+    async def picked_from_search(self, interaction):
+        search = next(item for item in self.children if isinstance(item, UserSelect))
+        await self.finish(interaction, list(search.values))
+
+    async def finish(self, interaction, people):
+        self.stop()
+        try:
+            if not people:
+                raise VoiceError("They aren't in the server anymore.")
+            # Ownership is checked again, as the channel may have changed hands while the menu was open
+            channel, record = await owned_channel(interaction)
+            target = people if self.spec["many"] else people[0]
+            channel, note = await self.spec["action"](channel, record, target)
+        except VoiceError as error:
+            await interaction.response.edit_message(embed=error_embed(str(error)), view=None)
+            return
+        await interaction.response.edit_message(embed=done_embed(note), view=None)
+        await refresh_panel(channel, record)
 
 
 class RenameModal(Modal, title="Rename your channel"):
