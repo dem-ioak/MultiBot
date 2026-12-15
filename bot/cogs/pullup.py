@@ -15,12 +15,14 @@ TOTAL = sum(REPS)
 ADVENT_MONTH = 12
 
 DONE_ID = "pullup:done"
+PUSHUPS_ID = "pullup:pushups"
 
 GRID_COLUMNS = 6
 CELL, GAP, MARGIN = 120, 10, 20
 BACKGROUND = (30, 31, 34)
 COLORS = {
     "done": (35, 165, 90),
+    "pushups": (230, 180, 20),
     "missed": (218, 55, 60),
     "upcoming": (0, 0, 0),
     "today": (0, 0, 0),
@@ -44,11 +46,13 @@ def advent_today(now=None):
     return min(now.day, len(REPS) + 1)
 
 
-def day_states(done, today):
+def day_states(done, today, pushups=()):
     states = []
     for day in range(1, len(REPS) + 1):
         if day in done:
             states.append("done")
+        elif day in pushups:
+            states.append("pushups")
         elif day < today:
             states.append("missed")
         elif day == today:
@@ -58,15 +62,15 @@ def day_states(done, today):
     return states
 
 
-def draw_calendar(done, today):
+def draw_calendar(done, today, pushups=()):
     rows = -(-len(REPS) // GRID_COLUMNS)
     step = CELL + GAP
     width = MARGIN * 2 + GRID_COLUMNS * step - GAP
     height = MARGIN * 2 + rows * step - GAP
     image = Image.new("RGB", (width, height), BACKGROUND)
     draw = ImageDraw.Draw(image)
-    day_font, reps_font = font(46), font(20)
-    for index, state in enumerate(day_states(done, today)):
+    day_font, reps_font, small_font = font(46), font(20), font(17)
+    for index, state in enumerate(day_states(done, today, pushups)):
         x = MARGIN + (index % GRID_COLUMNS) * step
         y = MARGIN + (index // GRID_COLUMNS) * step
         is_today = state == "today"
@@ -75,7 +79,9 @@ def draw_calendar(done, today):
             outline=TODAY_OUTLINE if is_today else BORDER, width=4 if is_today else 2,
         )
         draw.text((x + CELL / 2, y + CELL / 2 - 12), str(index + 1), fill=(255, 255, 255), font=day_font, anchor="mm")
-        draw.text((x + CELL / 2, y + CELL - 24), f"{REPS[index]} reps", fill=(235, 235, 235), font=reps_font, anchor="mm")
+        reps_text = f"{REPS[index]} push-ups" if state == "pushups" else f"{REPS[index]} reps"
+        draw.text((x + CELL / 2, y + CELL - 24), reps_text, fill=(235, 235, 235),
+                  font=small_font if state == "pushups" else reps_font, anchor="mm")
     out = BytesIO()
     image.save(out, format="PNG")
     out.seek(0)
@@ -95,48 +101,71 @@ def streak(done, today):
 async def build(record, guild):
     """Embed, image and button for someone's calendar as of right now"""
     done = set(record.get("done", []))
+    pushups = set(record.get("pushups", [])) - done
+    active = done | pushups
     today = advent_today()
     member = guild.get_member(record["_id"]["user_id"]) if guild else None
     name = member.display_name if member else "Someone"
     reps_done = sum(REPS[day - 1] for day in done)
-    missed = sum(1 for state in day_states(done, today) if state == "missed")
+    missed = sum(1 for state in day_states(done, today, pushups) if state == "missed")
 
     embed = Embed(title=f"🎄 {name}'s Pull-Up Advent", color=Color.green())
     lines = [
         f"**{reps_done:,}** / {TOTAL:,} pull-ups",
-        f"**{len(done)}** / {len(REPS)} days done" + (f" · {missed} missed" if missed else ""),
-        f"🔥 Streak: **{streak(done, min(today, len(REPS)))}**",
+        f"**{len(active)}** / {len(REPS)} days done"
+        + (f" ({len(pushups)} with push-ups)" if pushups else "")
+        + (f" · {missed} missed" if missed else ""),
+        f"🔥 Streak: **{streak(active, min(today, len(REPS)))}**",
     ]
     if 1 <= today <= len(REPS):
-        lines.append(f"Today, day {today}: **{REPS[today - 1]} reps** " + ("✅" if today in done else "⏳"))
+        mark = "✅" if today in done else "🟨 push-ups" if today in pushups else "⏳"
+        lines.append(f"Today, day {today}: **{REPS[today - 1]} reps** {mark}")
     elif today == 0:
         lines.append("Starts December 1.")
     else:
         lines.append("The advent is over." + ("" if missed else " Every day done 🎉"))
     embed.description = "\n".join(lines)
     embed.set_image(url="attachment://pullups.png")
-    embed.set_footer(text="Green: done · Red: missed · Black: upcoming · Days turn over at midnight Eastern")
+    embed.set_footer(text="Green: pull-ups · Yellow: push-ups instead · Red: missed · Black: upcoming · Days turn over at midnight Eastern")
     if member:
         embed.set_thumbnail(url=member.display_avatar.url)
 
-    image = await run_db(draw_calendar, done, today)
-    return embed, discord.File(image, filename="pullups.png"), PullupView(today, today in done)
+    image = await run_db(draw_calendar, done, today, pushups)
+    status = "pullups" if today in done else "pushups" if today in pushups else None
+    return embed, discord.File(image, filename="pullups.png"), PullupView(today, status)
 
 
 class PullupView(discord.ui.View):
-    def __init__(self, today=1, done_today=False):
+    def __init__(self, today=1, status=None):
         super().__init__(timeout=None)
-        button = discord.ui.Button(custom_id=DONE_ID, style=discord.ButtonStyle.success)
+        pullups = discord.ui.Button(custom_id=DONE_ID, style=discord.ButtonStyle.success, row=0)
+        pushups = discord.ui.Button(custom_id=PUSHUPS_ID, style=discord.ButtonStyle.secondary, emoji="🟨", row=0)
         if not 1 <= today <= len(REPS):
-            button.label, button.disabled, button.style = "Not running right now", True, discord.ButtonStyle.secondary
-        elif done_today:
-            button.label, button.disabled = f"Day {today} done ✅", True
+            pullups.label, pullups.disabled, pullups.style = "Not running right now", True, discord.ButtonStyle.secondary
+            pushups = None
+        elif status == "pullups":
+            pullups.label, pullups.disabled = f"Day {today} done ✅", True
+            pushups = None
+        elif status == "pushups":
+            # Still lets them upgrade the day to pull-ups
+            pullups.label = f"I did today's {REPS[today - 1]} pull-ups"
+            pushups.label, pushups.disabled = f"Day {today}: push-ups done", True
         else:
-            button.label = f"I did today's {REPS[today - 1]} pull-ups"
-        button.callback = self.done
-        self.add_item(button)
+            pullups.label = f"I did today's {REPS[today - 1]} pull-ups"
+            pushups.label = f"I did {REPS[today - 1]} push-ups instead"
+        pullups.callback = self.did_pullups
+        self.add_item(pullups)
+        if pushups:
+            pushups.callback = self.did_pushups
+            self.add_item(pushups)
 
-    async def done(self, interaction: discord.Interaction):
+    async def did_pullups(self, interaction: discord.Interaction):
+        await self.check_off(interaction, "done", "pushups")
+
+    async def did_pushups(self, interaction: discord.Interaction):
+        await self.check_off(interaction, "pushups", "done")
+
+    async def check_off(self, interaction, field, other):
         log = get_logger(__name__, server=interaction.guild.name, user=interaction.user.name)
         record = await run_db(PULLUPS.find_one, {"message_id": interaction.message.id})
         if record is None:
@@ -149,11 +178,15 @@ class PullupView(discord.ui.View):
         if not 1 <= today <= len(REPS):
             await interaction.response.send_message("The advent isn't running right now.", ephemeral=True)
             return
-        await run_db(PULLUPS.update_one, {"_id": record["_id"]}, {"$addToSet": {"done": today}})
-        record.setdefault("done", [])
-        if today not in record["done"]:
-            record["done"].append(today)
-        log.info(f"PULLUP_DONE: day {today}")
+        if today in record.get("done", []):
+            # Pull-ups already logged; a stray push-up click shouldn't downgrade the day
+            field, other = "done", "pushups"
+        await run_db(PULLUPS.update_one, {"_id": record["_id"]}, {"$addToSet": {field: today}, "$pull": {other: today}})
+        record.setdefault(field, [])
+        if today not in record[field]:
+            record[field].append(today)
+        record[other] = [day for day in record.get(other, []) if day != today]
+        log.info(f"PULLUP_{'DONE' if field == 'done' else 'PUSHUPS'}: day {today}")
         embed, file, view = await build(record, interaction.guild)
         await interaction.response.edit_message(embed=embed, attachments=[file], view=view)
 
