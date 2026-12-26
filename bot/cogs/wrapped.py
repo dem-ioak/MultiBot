@@ -9,17 +9,18 @@ import re
 import time
 from collections import defaultdict
 
-from util.constants import USERS, FORBIDDEN_COMMAND, MY_USER_ID
+from util.constants import USERS, BOT_STATE, FORBIDDEN_COMMAND, MY_USER_ID
 from util.helper_functions import run_db, user_defaults
 from util.log_manager import get_logger
 
 # The only things that need changing for a new year: this, and the two server maps below
-WRAPPED_YEAR = 2025
+WRAPPED_YEAR = 2026
 WRAPPED_DIR = f"Wrapped{WRAPPED_YEAR}"
 
-# 2025 was recorded under the bare field name, before the year became part of it
-SENT_FIELD = "sent_wrapped" if WRAPPED_YEAR == 2025 else f"sent_wrapped_{WRAPPED_YEAR}"
+SENT_FIELD = f"sent_wrapped_{WRAPPED_YEAR}"
 ANNOUNCED_FIELD = f"announced_wrapped_{WRAPPED_YEAR}"
+# Until /announce runs, only MY_USER_ID can open a Wrapped, so it can be tested without anyone seeing it early
+RELEASE_ID = f"wrapped_{WRAPPED_YEAR}_released"
 
 BOARD_EMOJIS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"]
 
@@ -27,44 +28,26 @@ BOARD_EMOJIS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"]
 SERVER_NAMES = {
     1118721668970467428: "DA SUPA SERVER",
     529893177524617221: "DAMNIT",
-    979199758591733780: "Mars 🩷",
 }
 
+# Where the 📨 Share button posts someone's summary card
 SHARE_CHANNELS = {
     1118721668970467428: 1455772947884150894,
     529893177524617221: 1455772146469966001,
-    979199758591733780: 1320886452183236678,
 }
 
-IMAGE_FILE_NAMES = [
-    -1,
-    "voice",
-    "messages",
-    "server_wide",
-    "misc_one",
-    "misc_two",
-    "final"
-]
+# Built by the wrapped scripts: WRAPPED_DIR/<server id>/<user id>/
+VIDEO_FILE = "wrapped.mp4"
+CARD_FILE = "card.png"
 
-BASE_TEXT = "Here are your {} stats!"
-LAST_PAGE = 6
 OPEN_COOLDOWN = 60
 ANNOUNCE_DELAY = 1
 FOOTER_TEXT = f"You can request your wrapped again at any time with /wrapped, once every {OPEN_COOLDOWN} seconds per server."
 
-HEADER_TEXT = [
-    -1,
-    BASE_TEXT.format("***VOICE CHANNEL***"),
-    BASE_TEXT.format("***MESSAGING***"),
-    "Here are some general server stats!",
-    BASE_TEXT.format("***MISCELLANEOUS***"),
-    BASE_TEXT.format("***MISCELLANEOUS***"),
-    f"To share your {WRAPPED_YEAR} Wrapped with this server, click the green 📨 button below!"
-]
-
-WRAPPED_ALREADY_SENT = Embed(description="Your wrapped has already been sent to this server!", color = Color.red())
+WRAPPED_ALREADY_SENT = Embed(description="Your wrapped has already been shared to this server!", color = Color.red())
 NOT_ELIGIBLE = Embed(description=f"Sorry, but you're not eligible for a {WRAPPED_YEAR} Wrapped in any Yeat Bot server. This is because there was not enough activity to create one.",
                      color = Color.red())
+NOT_RELEASED = Embed(description=f"{WRAPPED_YEAR} Wrapped isn't out yet. You'll get a DM when it is!", color = Color.red())
 NO_LONGER_AVAILABLE = Embed(description="This wrapped is no longer available.", color = Color.red())
 SHARE_UNAVAILABLE = Embed(description="Sharing is not set up for this server.", color = Color.red())
 SHARE_FAILED = Embed(description="Your wrapped could not be shared right now. Please try again later.", color = Color.red())
@@ -82,14 +65,14 @@ def get_server_name(client, server_id):
     return server.name if server else "SERVER"
 
 
-def get_image_path(server_id, user_id, page):
-    return f"{WRAPPED_DIR}/{server_id}/{user_id}/{IMAGE_FILE_NAMES[page]}.png"
+def get_file_path(server_id, user_id, file_name):
+    return f"{WRAPPED_DIR}/{server_id}/{user_id}/{file_name}"
 
 
 def eligibility_check(user_id, server_id):
     return all(
-        os.path.exists(get_image_path(server_id, user_id, page))
-        for page in range(1, LAST_PAGE + 1)
+        os.path.exists(get_file_path(server_id, user_id, file_name))
+        for file_name in (VIDEO_FILE, CARD_FILE)
     )
 
 
@@ -100,15 +83,22 @@ def get_wrapped_servers():
     return sorted(int(name) for name in os.listdir(WRAPPED_DIR) if name.isdigit())
 
 
+async def is_released():
+    return bool(await run_db(BOT_STATE.find_one, {"_id": RELEASE_ID}))
+
+
+async def can_open(user_id):
+    return user_id == MY_USER_ID or await is_released()
+
+
 # General Embed getters
 def get_intro(server_name):
     embed = Embed()
-    embed.color = Color.random()
+    embed.color = Color.blurple()
     embed.title = f"Welcome to {server_name} WRAPPED {WRAPPED_YEAR}"
-    embed.description = f"Dive into your yearly statistics within the server with ***{server_name} WRAPPED {WRAPPED_YEAR}!***\n"
-    embed.description += "Explore details about your activity, how you interacted with others, and more.\n\n"
-    embed.description += "***Developed*** by **@.demetri**\n***Designed*** by **@jerseyjhonnie**\n***Powered*** by <@762465131736989696>\n\n"
-    embed.description += "Hit the ▶️ to get started!"
+    embed.description = f"Your year in the server: who you were in calls with, how you talk, and more.\n\n"
+    embed.description += "***Developed*** by **@.demetri**\n***Powered*** by <@762465131736989696>\n\n"
+    embed.description += "When you're done watching, hit 📨 to share your summary card with the server."
     embed.set_footer(text=FOOTER_TEXT)
     return embed
 
@@ -127,72 +117,12 @@ def get_wrapped_sent(server_name):
     return embed
 
 
-# Wrapped Stats Embed Getters
-def get_stat_image(server_name, text):
-    embed = Embed()
-    embed.title = f"{server_name} WRAPPED {WRAPPED_YEAR}"
-    embed.color = Color.random()
-    embed.description = text
-    embed.set_footer(text=FOOTER_TEXT)
-    return embed
-
-
-def get_page_view(server_id, page):
-    """The buttons under a page of someone's wrapped"""
-    view = View(timeout=None)
-    view.add_item(WrappedPageButton(server_id, max(page - 1, 0), "◀️", disabled=page == 0))
-    view.add_item(WrappedPageButton(server_id, min(page + 1, LAST_PAGE), "▶️", disabled=page == LAST_PAGE))
-    if page == LAST_PAGE:
-        view.add_item(ShareWrappedButton(server_id))
-    return view
-
-
 # All of the buttons below carry what they need in their custom_id and belong to whoever clicks them,
 # so they never time out and keep working after the bot restarts
-class WrappedPageButton(DynamicItem[Button], template=r"wrapped:page:(?P<server_id>\d+):(?P<page>\d+)"):
-    def __init__(self, server_id, page, emoji, disabled=False):
-        super().__init__(
-            Button(
-                style=ButtonStyle.gray,
-                emoji=emoji,
-                disabled=disabled,
-                custom_id=f"wrapped:page:{server_id}:{page}",
-            )
-        )
-        self.server_id = server_id
-        self.page = page
-
-    @classmethod
-    async def from_custom_id(cls, interaction: discord.Interaction, item: Button, match: re.Match):
-        return cls(int(match["server_id"]), int(match["page"]), item.emoji)
-
-    async def callback(self, interaction: discord.Interaction):
-        server_name = get_server_name(interaction.client, self.server_id)
-        view = get_page_view(self.server_id, self.page)
-        if self.page == 0:
-            await interaction.response.edit_message(
-                view=view, embed=get_intro(server_name), attachments=[]
-            )
-            return
-
-        image_file_path = get_image_path(self.server_id, interaction.user.id, self.page)
-        if self.page > LAST_PAGE or not os.path.exists(image_file_path):
-            await interaction.response.send_message(embed=NO_LONGER_AVAILABLE, ephemeral=True)
-            return
-
-        image_file_name = IMAGE_FILE_NAMES[self.page] + ".png"
-        image_file = discord.File(image_file_path, filename=image_file_name)
-        embed = get_stat_image(server_name, HEADER_TEXT[self.page])
-        embed.set_image(url="attachment://" + image_file_name)
-        await interaction.response.edit_message(
-            view=view, embed=embed, attachments=[image_file]
-        )
-
-
 class ShareWrappedButton(DynamicItem[Button], template=r"wrapped:share:(?P<server_id>\d+)"):
     def __init__(self, server_id):
         super().__init__(
-            Button(style=ButtonStyle.green, emoji="📨", custom_id=f"wrapped:share:{server_id}")
+            Button(style=ButtonStyle.green, emoji="📨", label="Share to the server", custom_id=f"wrapped:share:{server_id}")
         )
         self.server_id = server_id
 
@@ -204,13 +134,12 @@ class ShareWrappedButton(DynamicItem[Button], template=r"wrapped:share:(?P<serve
         log = get_logger(__name__, user=interaction.user.name)
         await interaction.response.defer(ephemeral=True)
 
-        image_file_name = IMAGE_FILE_NAMES[LAST_PAGE] + ".png"
-        image_file_path = get_image_path(self.server_id, interaction.user.id, LAST_PAGE)
+        card_path = get_file_path(self.server_id, interaction.user.id, CARD_FILE)
         channel = interaction.client.get_channel(SHARE_CHANNELS.get(self.server_id))
         if channel is None:
             await interaction.followup.send(embed=SHARE_UNAVAILABLE, ephemeral=True)
             return
-        if not os.path.exists(image_file_path):
+        if not os.path.exists(card_path):
             await interaction.followup.send(embed=NO_LONGER_AVAILABLE, ephemeral=True)
             return
 
@@ -230,12 +159,11 @@ class ShareWrappedButton(DynamicItem[Button], template=r"wrapped:share:(?P<serve
 
         server_name = get_server_name(interaction.client, self.server_id)
         embed = Embed(title = f"{server_name} WRAPPED {WRAPPED_YEAR}")
-        embed.color = Color.random()
+        embed.color = Color.blurple()
         embed.description = f"{interaction.user.mention} shared their wrapped!"
-        image_file = discord.File(image_file_path, filename=image_file_name)
-        embed.set_image(url="attachment://" + image_file_name)
+        embed.set_image(url="attachment://" + CARD_FILE)
         try:
-            await channel.send(embed = embed, file = image_file)
+            await channel.send(embed = embed, file = discord.File(card_path, filename=CARD_FILE))
         except discord.HTTPException:
             # Nothing was posted, so give them their share back
             log.exception(f"Failed to share wrapped to server {self.server_id}")
@@ -243,7 +171,8 @@ class ShareWrappedButton(DynamicItem[Button], template=r"wrapped:share:(?P<serve
             await interaction.followup.send(embed=SHARE_FAILED, ephemeral=True)
             return
 
-        await interaction.followup.send("✅", ephemeral=True)
+        log.info(f"Shared {server_name} WRAPPED {WRAPPED_YEAR}")
+        await interaction.followup.send(f"✅ Shared in {channel.mention}!", ephemeral=True)
 
 
 class WrappedViewButton(DynamicItem[Button], template=r"wrapped:open:(?P<server_id>\d+)"):
@@ -260,6 +189,10 @@ class WrappedViewButton(DynamicItem[Button], template=r"wrapped:open:(?P<server_
     async def callback(self, interaction: discord.Interaction):
         log = get_logger(__name__, user=interaction.user.name)
         user_id = interaction.user.id
+        if not await can_open(user_id):
+            await interaction.response.send_message(embed=NOT_RELEASED, ephemeral=True)
+            return
+
         key = (user_id, self.server_id)
         time_left = last_opened.get(key, 0) + OPEN_COOLDOWN - time.monotonic()
         if time_left > 0:
@@ -272,19 +205,24 @@ class WrappedViewButton(DynamicItem[Button], template=r"wrapped:open:(?P<server_
             await interaction.response.send_message(embed=NO_LONGER_AVAILABLE, ephemeral=True)
             return
 
-        # Answer first, sending the DM can take longer than Discord waits for a response
+        # Answer first, uploading the video can take longer than Discord waits for a response
         await interaction.response.defer(ephemeral=True)
+        last_opened[key] = time.monotonic()
         server_name = get_server_name(interaction.client, self.server_id)
         log.info(f"Delivering {server_name} WRAPPED {WRAPPED_YEAR}")
+        view = View(timeout=None)
+        view.add_item(ShareWrappedButton(self.server_id))
+        video = discord.File(
+            get_file_path(self.server_id, user_id, VIDEO_FILE),
+            filename=f"{server_name.replace(' ', '_')}_WRAPPED_{WRAPPED_YEAR}.mp4",
+        )
         try:
-            await interaction.user.send(
-                embed=get_intro(server_name), view=get_page_view(self.server_id, 0)
-            )
+            await interaction.user.send(embed=get_intro(server_name), file=video, view=view)
         except discord.Forbidden:
+            last_opened.pop(key, None)
             await interaction.followup.send(embed=DMS_CLOSED, ephemeral=True)
             return
 
-        last_opened[key] = time.monotonic()
         await interaction.followup.send(embed=get_wrapped_sent(server_name), ephemeral=True)
 
 
@@ -300,6 +238,10 @@ class Wrapped(commands.Cog):
         log.info(f"COMMAND_INVOKED: /wrapped")
 
         user_id = interaction.user.id
+        if not await can_open(user_id):
+            await interaction.response.send_message(embed=NOT_RELEASED, ephemeral=True)
+            return
+
         embed = Embed()
         embed.title = f"DISCORD WRAPPED {WRAPPED_YEAR}"
         embed_text = f"Which of the following servers would you like to view your {WRAPPED_YEAR} WRAPPED for?\n"
@@ -325,7 +267,7 @@ class Wrapped(commands.Cog):
                 ephemeral=True,
             )
         else:
-            await interaction.response.send_message(embed = NOT_ELIGIBLE)
+            await interaction.response.send_message(embed = NOT_ELIGIBLE, ephemeral=True)
 
     @app_commands.command(description="Announce that Wrapped is available")
     @app_commands.default_permissions(administrator=True)
@@ -338,6 +280,9 @@ class Wrapped(commands.Cog):
             return
 
         await interaction.response.defer(ephemeral=True)
+        # Opens /wrapped to everyone, then tells them
+        await run_db(BOT_STATE.update_one, {"_id": RELEASE_ID}, {"$set": {"at": time.time()}}, upsert=True)
+        log.info(f"WRAPPED_{WRAPPED_YEAR}_RELEASED")
         eligibility_map = defaultdict(list)
         for server in self.client.guilds:
             for user in server.members:
@@ -361,7 +306,7 @@ class Wrapped(commands.Cog):
                 continue
 
             embed = Embed(title = f"DISCORD WRAPPED {WRAPPED_YEAR}", color = Color.random())
-            embed.description = f"Happy New Years Eve! 🍾 Your Discord Wrapped for {WRAPPED_YEAR} is available in the following servers:\n\n"
+            embed.description = f"🎉 Your Discord Wrapped for {WRAPPED_YEAR} is here! It's a video of your year, available for:\n\n"
 
             for server_id in server_ids:
                 embed.description += f"**{get_server_name(self.client, server_id)}**\n"
@@ -396,5 +341,5 @@ class Wrapped(commands.Cog):
 
 
 async def setup(client):
-    client.add_dynamic_items(WrappedPageButton, ShareWrappedButton, WrappedViewButton)
+    client.add_dynamic_items(ShareWrappedButton, WrappedViewButton)
     await client.add_cog(Wrapped(client))
