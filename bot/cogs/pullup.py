@@ -22,6 +22,8 @@ CELL, GAP, MARGIN = 120, 10, 20
 BACKGROUND = (30, 31, 34)
 COLORS = {
     "done": (35, 165, 90),
+    # Pull-ups made up on a later day, set by hand in the record's "late" list
+    "late": (112, 118, 52),
     "pushups": (230, 180, 20),
     "missed": (218, 55, 60),
     "upcoming": (0, 0, 0),
@@ -46,10 +48,12 @@ def advent_today(now=None):
     return min(now.day, len(REPS) + 1)
 
 
-def day_states(done, today, pushups=()):
+def day_states(done, today, pushups=(), late=()):
     states = []
     for day in range(1, len(REPS) + 1):
-        if day in done:
+        if day in done and day in late:
+            states.append("late")
+        elif day in done:
             states.append("done")
         elif day in pushups:
             states.append("pushups")
@@ -62,7 +66,7 @@ def day_states(done, today, pushups=()):
     return states
 
 
-def draw_calendar(done, today, pushups=()):
+def draw_calendar(done, today, pushups=(), late=()):
     rows = -(-len(REPS) // GRID_COLUMNS)
     step = CELL + GAP
     width = MARGIN * 2 + GRID_COLUMNS * step - GAP
@@ -70,7 +74,7 @@ def draw_calendar(done, today, pushups=()):
     image = Image.new("RGB", (width, height), BACKGROUND)
     draw = ImageDraw.Draw(image)
     day_font, reps_font, small_font = font(46), font(20), font(17)
-    for index, state in enumerate(day_states(done, today, pushups)):
+    for index, state in enumerate(day_states(done, today, pushups, late)):
         x = MARGIN + (index % GRID_COLUMNS) * step
         y = MARGIN + (index // GRID_COLUMNS) * step
         is_today = state == "today"
@@ -78,7 +82,7 @@ def draw_calendar(done, today, pushups=()):
             (x, y, x + CELL - 1, y + CELL - 1), radius=14, fill=COLORS[state],
             outline=TODAY_OUTLINE if is_today else BORDER, width=4 if is_today else 2,
         )
-        draw.text((x + CELL / 2, y + CELL / 2 - 12), str(index + 1), fill=(255, 255, 255), font=day_font, anchor="mm")
+        draw.text((x + CELL / 2, y + CELL / 2 - 12), str(index + 1) + ("*" if state == "late" else ""), fill=(255, 255, 255), font=day_font, anchor="mm")
         reps_text = f"{REPS[index]} push-ups" if state == "pushups" else f"{REPS[index]} reps"
         draw.text((x + CELL / 2, y + CELL - 24), reps_text, fill=(235, 235, 235),
                   font=small_font if state == "pushups" else reps_font, anchor="mm")
@@ -102,6 +106,7 @@ async def build(record, guild):
     """Embed, image and button for someone's calendar as of right now"""
     done = set(record.get("done", []))
     pushups = set(record.get("pushups", [])) - done
+    late = set(record.get("late", [])) & done
     active = done | pushups
     today = advent_today()
     member = guild.get_member(record["_id"]["user_id"]) if guild else None
@@ -114,6 +119,7 @@ async def build(record, guild):
         f"**{reps_done:,}** / {TOTAL:,} pull-ups",
         f"**{len(active)}** / {len(REPS)} days done"
         + (f" ({len(pushups)} with push-ups)" if pushups else "")
+        + (f" ({len(late)} made up late*)" if late else "")
         + (f" · {missed} missed" if missed else ""),
         f"🔥 Streak: **{streak(active, min(today, len(REPS)))}**",
     ]
@@ -126,11 +132,11 @@ async def build(record, guild):
         lines.append("The advent is over." + ("" if missed else " Every day done 🎉"))
     embed.description = "\n".join(lines)
     embed.set_image(url="attachment://pullups.png")
-    embed.set_footer(text="Green: pull-ups · Yellow: push-ups instead · Red: missed · Black: upcoming · Days turn over at midnight Eastern")
+    embed.set_footer(text="Green: pull-ups · " + ("Olive*: made up late · " if late else "") + "Yellow: push-ups instead · Red: missed · Black: upcoming · Days turn over at midnight Eastern")
     if member:
         embed.set_thumbnail(url=member.display_avatar.url)
 
-    image = await run_db(draw_calendar, done, today, pushups)
+    image = await run_db(draw_calendar, done, today, pushups, late)
     status = "pullups" if today in done else "pushups" if today in pushups else None
     return embed, discord.File(image, filename="pullups.png"), PullupView(today, status)
 
